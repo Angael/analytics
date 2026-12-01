@@ -2,7 +2,7 @@
   "name": "minalytics",
   "packageManager": "pnpm@12.3.4",
   "version": "0.2.0",
-  "description": "Tiny (~1.5 KB gzipped), cookieless, typed analytics client for the self-hosted minalytics server. Works in websites and Electron/Tauri apps.",
+  "description": "Tiny, cookieless, typed analytics and error tracking client for the self-hosted minalytics server, with a lazy-loaded feedback dialog. Works in websites and Electron/Tauri apps.",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -12,21 +12,31 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./feedback": {
+      "types": "./dist/feedback.d.ts",
+      "default": "./dist/feedback.js"
     }
   },
   "files": [
     "dist"
   ],
   "scripts": {
-    "build": "esbuild src/index.ts --bundle --format=esm --minify --target=es2020 --outfile=dist/index.js && esbuild src/script.ts --bundle --format=iife --minify --target=es2020 --outfile=dist/script.js && tsc && node -e \"try{require('fs').copyFileSync('dist/script.js','../server/public/a.js')}catch{}\"",
+    "build": "esbuild src/index.ts --bundle --format=esm --minify --target=es2020 --external:./feedback.js --outfile=dist/index.js && esbuild src/feedback.ts --bundle --format=esm --minify --target=es2020 --outfile=dist/feedback.js && esbuild src/script.ts --bundle --format=iife --minify --target=es2020 --external:./feedback.js --outfile=dist/script.js && tsc && node -e \"const f=require('fs');try{f.copyFileSync('dist/script.js','../server/public/a.js');f.copyFileSync('dist/feedback.js','../server/public/f.js')}catch{}\"",
+    "storybook": "storybook dev -p 6006",
+    "build-storybook": "storybook build",
     "typecheck": "tsc --noEmit",
     "size": "gzip -9c dist/index.js | wc -c",
     "test": "vitest run"
   },
   "devDependencies": {
+    "@storybook/html-vite": "10.6.7",
     "esbuild": "^0.25.0",
     "happy-dom": "^21.0.4",
+    "modern-screenshot": "4.7.0",
+    "storybook": "10.6.7",
     "typescript": "^5.9.0",
+    "vite": "8.4.0",
     "vitest": "^5.1.1"
   },
   "repository": {

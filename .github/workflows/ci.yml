@@ -25,6 +25,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
       - run: pnpm build
-      - name: committed build output (client/dist, server/public/a.js) is up to date
-        run: git diff --exit-code -- dist ../server/public/a.js
+      - name: committed build output (client/dist, server/public/a.js, f.js) is up to date
+        run: git diff --exit-code -- dist ../server/public/a.js ../server/public/f.js
 

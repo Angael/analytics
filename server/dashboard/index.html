@@ -32,6 +32,30 @@ th{text-align:right;font-weight:500;color:var(--mut);font-size:11px;padding:0 6p
 .empty{color:var(--mut);padding:8px 0}
 .legend{display:flex;gap:14px;font-size:12px;color:var(--mut);margin-bottom:6px}
 .legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+.tabs{display:flex;gap:4px;margin:0 0 14px}
+.tabs button{border-radius:8px}.tabs button[aria-selected=true]{background:var(--fg);color:var(--bg);border-color:var(--fg)}
+.badge{display:inline-block;min-width:18px;padding:0 5px;border-radius:9px;background:#dc2626;color:#fff;font-size:11px;text-align:center;margin-left:4px}
+.list{display:flex;flex-direction:column}
+.item{display:grid;grid-template-columns:1fr auto;gap:2px 12px;padding:8px 6px;border-top:1px solid var(--line);cursor:pointer;border-radius:6px}
+.item:hover{background:var(--bar)}
+.item .msg{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item .meta{color:var(--mut);font-size:12px;grid-column:1}
+.item .num{grid-row:1/3;grid-column:2;text-align:right;font-variant-numeric:tabular-nums;color:var(--mut);font-size:12px}
+.item .num b{display:block;color:var(--fg);font-size:16px}
+.item.unseen .msg::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--acc);margin-right:6px;vertical-align:1px}
+.item.ignored{opacity:.5}
+dialog.detail{border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--fg);width:min(900px,calc(100vw - 24px));max-height:calc(100dvh - 24px);padding:0}
+dialog.detail::backdrop{background:#0008}
+.dhead{display:flex;gap:8px;align-items:flex-start;padding:14px 16px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--card)}
+.dhead h3{margin:0 auto 0 0;font-size:15px;word-break:break-word}
+.dbody{padding:14px 16px;display:flex;flex-direction:column;gap:12px}
+.occ{border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+.occ h4{margin:0 0 6px;font-size:12px;color:var(--mut);font-weight:500}
+.kv{display:grid;grid-template-columns:max-content 1fr;gap:2px 12px;font-size:12px}.kv dt{color:var(--mut)}.kv dd{margin:0;word-break:break-word}
+pre{white-space:pre-wrap;word-break:break-word;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px;margin:6px 0 0;font:12px/1.45 ui-monospace,Menlo,monospace;max-height:280px;overflow:auto}
+.comment{white-space:pre-wrap;word-break:break-word;font-size:14px;background:var(--bar);border-radius:6px;padding:10px}
+.shot img{max-width:100%;border:1px solid var(--line);border-radius:6px;display:block}
+.chk{display:flex;gap:6px;align-items:center;color:var(--mut);font-size:12px}
 @media (max-width:720px){.grid{grid-template-columns:1fr}.kpi b{font-size:20px}}
 </style>
 </head>
@@ -51,6 +75,12 @@ th{text-align:right;font-weight:500;color:var(--mut);font-size:11px;padding:0 6p
   <button id="reload">Refresh</button>
 </header>
 
+<nav class="tabs" role="tablist">
+  <button role="tab" id="tab-traffic" aria-selected="true">Traffic</button>
+  <button role="tab" id="tab-errors" aria-selected="false">Errors<span class="badge" id="err-badge" hidden></span></button>
+</nav>
+
+<div id="v-traffic">
 <section class="kpis">
   <div class="card kpi"><span>Visitors</span><b id="k-vis">–</b></div>
   <div class="card kpi"><span>Pageviews</span><b id="k-views">–</b></div>
@@ -73,7 +103,17 @@ th{text-align:right;font-weight:500;color:var(--mut);font-size:11px;padding:0 6p
   <div class="card"><h2>Operating systems</h2><div id="t-os"></div></div>
   <div class="card" id="c-versions" hidden><h2>App versions</h2><div id="t-versions"></div></div>
 </section>
+</div>
+
+<div id="v-errors" hidden>
+<section class="grid">
+  <div class="card"><h2>User reports</h2><div class="list" id="l-reports"></div></div>
+  <div class="card"><div style="display:flex;justify-content:space-between;align-items:baseline"><h2>App errors</h2><label class="chk"><input type="checkbox" id="show-ignored"> show ignored</label></div><div class="list" id="l-errors"></div></div>
+</section>
+<p style="color:var(--mut);font-size:12px">Errors and reports are kept for 30 days.</p>
+</div>
 </main>
+<dialog class="detail" id="detail"></dialog>
 <div class="tip" id="tip"></div>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -91,7 +131,15 @@ async function init() {
   const r = store.get('range'); if (r) $('range').value = r;
   for (const id of ['site', 'range']) $(id).onchange = () => { store.set(id, $(id).value); load(); };
   $('reload').onclick = load;
+  for (const t of ['traffic', 'errors']) $('tab-' + t).onclick = () => { store.set('tab', t); showTab(t); };
+  $('show-ignored').onchange = renderErrors;
+  showTab(store.get('tab') || 'traffic', true);
   load();
+}
+
+function showTab(t, noLoad) {
+  for (const x of ['traffic', 'errors']) { $('v-' + x).hidden = x !== t; $('tab-' + x).setAttribute('aria-selected', x === t); }
+  if (!noLoad && t === 'traffic') load();
 }
 
 async function load() {
@@ -102,6 +150,7 @@ async function load() {
   else if (days === 2) from = to - 48 * 3600;
   else { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - days + 1); from = d.getTime() / 1000; }
   const q = new URLSearchParams({ site: $('site').value, from, to, tz: new Date().getTimezoneOffset() });
+  loadErrors(from, to);
   const s = await (await fetch('api/stats?' + q)).json();
   $('k-vis').textContent = fmt.format(s.visitors || 0);
   $('k-views').textContent = fmt.format(s.views || 0);
@@ -188,6 +237,90 @@ function tick(t, step, long) {
 function niceMax(v) {
   const p = 10 ** Math.floor(Math.log10(v));
   for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= v) return Math.max(4, m * p);
+}
+
+// ---- errors ---------------------------------------------------------------------------------
+let errs = { groups: [], reports: [] };
+const ago = (t) => {
+  const s = Date.now() / 1000 - t;
+  if (s < 60) return 'just now';
+  if (s < 3600) return Math.floor(s / 60) + 'm ago';
+  if (s < 86400) return Math.floor(s / 3600) + 'h ago';
+  return Math.floor(s / 86400) + 'd ago';
+};
+const when = (t) => new Date(t * 1000).toLocaleString();
+const env = (x) => [x.browser, x.os, x.device, x.country && flag(x.country) + ' ' + x.country, x.ver && 'v' + x.ver].filter(Boolean).map(esc).join(' · ');
+
+async function loadErrors(from, to) {
+  const q = new URLSearchParams({ site: $('site').value, from, to });
+  errs = await (await fetch('api/errors?' + q)).json();
+  renderErrors();
+}
+
+function renderErrors() {
+  const unseen = errs.reports.filter((r) => !r.seen).length;
+  $('err-badge').hidden = !unseen; $('err-badge').textContent = unseen;
+  $('l-reports').innerHTML = errs.reports.length ? errs.reports.map((r) =>
+    `<div class="item${r.seen ? '' : ' unseen'}" data-report="${r.id}">
+      <div class="msg">${esc((r.comment || '(no text)').split('\n')[0])}</div>
+      <div class="meta">${esc(r.path)} · ${env(r)}${r.shot ? ' · 📷' : ''}${r.user ? ' · ' + esc(r.user) : ''}</div>
+      <div class="num" title="${esc(when(r.ts))}">${ago(r.ts)}</div></div>`).join('') : '<div class="empty">No reports</div>';
+  const showIgn = $('show-ignored').checked;
+  const groups = errs.groups.filter((g) => showIgn || !g.ignored);
+  $('l-errors').innerHTML = groups.length ? groups.map((g) =>
+    `<div class="item${g.ignored ? ' ignored' : ''}" data-grp="${esc(g.grp)}">
+      <div class="msg">${esc(g.msg)}</div>
+      <div class="meta">${esc(g.path)}${g.ver ? ' · v' + esc(g.ver) : ''} · last ${ago(g.last)} · first ${ago(g.first)}</div>
+      <div class="num"><b>${fmt.format(g.count)}</b>${fmt.format(g.users)} users</div></div>`).join('') : '<div class="empty">No errors 🎉</div>';
+  for (const el of document.querySelectorAll('[data-report]')) el.onclick = () => openReport(+el.dataset.report);
+  for (const el of document.querySelectorAll('[data-grp]')) el.onclick = () => openGroup(el.dataset.grp);
+}
+
+async function act(form) {
+  const r = await fetch('api/errors/action', { method: 'POST', headers: { 'X-Requested-With': 'dashboard' }, body: new URLSearchParams(form) });
+  if (!r.ok) alert('Failed: ' + r.status);
+}
+
+function occurrence(x) {
+  const d = x.data || {};
+  const rows = [['When', when(x.ts)], ['Page', x.path], ['Environment', null], ['User', x.user], ['Viewport', d.vp && d.vp + ' @' + d.dpr + 'x'], ['Language', d.l],
+    ['Online', d.on === '0' ? 'offline' : d.on && 'yes'], ['Time on page', d.t && Math.round(d.t / 1000) + 's'], ['Source', d.src], ['Referrer', d.ref], ['Extra', d.x && decodeProps(d.x)], ['Contact email', d.em], ['User-Agent', d.ua]];
+  return `<div class="occ">
+    ${x.comment ? `<div class="comment">${esc(x.comment)}</div>` : ''}
+    ${x.shot ? `<div class="shot"><a href="api/shot?id=${x.shot}" target="_blank" rel="noopener"><img src="api/shot?id=${x.shot}" alt="Screenshot" loading="lazy"></a></div>` : ''}
+    ${x.msg ? `<h4>${esc(d.y || 'Error')}</h4><div><b>${esc(x.msg)}</b></div>` : ''}
+    ${d.st ? `<pre>${esc(d.st)}</pre>` : ''}
+    <dl class="kv" style="margin-top:10px">${rows.map(([k, v]) => k === 'Environment' ? `<dt>${k}</dt><dd>${env(x)}</dd>` : v ? `<dt>${k}</dt><dd>${esc(v)}</dd>` : '').join('')}</dl>
+    ${d.b ? `<details><summary style="cursor:pointer;color:var(--mut);font-size:12px;margin-top:8px">Breadcrumbs</summary><pre>${esc(d.b)}</pre></details>` : ''}
+  </div>`;
+}
+
+function showDetail(title, buttons, body) {
+  const dlg = $('detail');
+  dlg.innerHTML = `<div class="dhead"><h3>${esc(title)}</h3>${buttons.map((b, i) => `<button data-b="${i}">${esc(b[0])}</button>`).join('')}<button data-close>Close</button></div><div class="dbody">${body}</div>`;
+  dlg.querySelector('[data-close]').onclick = () => dlg.close();
+  buttons.forEach((b, i) => (dlg.querySelector(`[data-b="${i}"]`).onclick = async () => { await b[1](); dlg.close(); load(); }));
+  dlg.onclick = (e) => { if (e.target === dlg) dlg.close(); };
+  if (!dlg.open) dlg.showModal();
+}
+
+async function openReport(id) {
+  const [x] = await (await fetch('api/errors/events?id=' + id)).json();
+  if (!x) return;
+  if (!x.seen) { await act({ op: 'seen', id }); x.seen = true; const r = errs.reports.find((r) => r.id === id); if (r) r.seen = true; renderErrors(); }
+  showDetail('Report · ' + when(x.ts), [
+    ['Mark unread', () => act({ op: 'unseen', id })],
+    ['Delete', () => confirm('Delete this report?') && act({ op: 'delete', id })],
+  ], occurrence(x));
+}
+
+async function openGroup(grp) {
+  const g = errs.groups.find((g) => g.grp === grp);
+  const site = $('site').value;
+  const list = await (await fetch('api/errors/events?' + new URLSearchParams({ site, grp }))).json();
+  showDetail(g ? g.msg : 'Error', [
+    g && g.ignored ? ['Unignore', () => act({ op: 'unignore', site, grp })] : ['Ignore (drop new)', () => act({ op: 'ignore', site, grp })],
+  ], (g ? `<div style="color:var(--mut);font-size:12px">${fmt.format(g.count)} occurrences · ${fmt.format(g.users)} users · first ${esc(when(g.first))} · last ${esc(when(g.last))}. Showing the latest ${list.length}.</div>` : '') + list.map(occurrence).join(''));
 }
 
 let rt; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(load, 200); });

@@ -20,6 +20,8 @@ The image is about 16 MB and uses about 15 MB of RAM. Data is a single SQLite fi
    DASHBOARD_USER=admin
    SITES=blog,portfolio                     # allow-list; anything else is dropped
    RETENTION_DAYS=0                         # 0 = keep forever (storage is tiny)
+   ERROR_RETENTION_DAYS=30                  # errors + feedback reports; default and maximum 30
+   SCREENSHOT_MAX_MB=300                    # cap on stored report screenshots; oldest are dropped first
    # Optional nightly backups to Cloudflare R2:
    R2_ACCOUNT_ID=
    R2_BUCKET=
@@ -63,5 +65,5 @@ docker run --rm -v analytics-data:/data -v "$PWD":/in alpine \
 - **Logs:** Dokploy → app → Logs. Normal output is quiet: startup, daily `backup uploaded`, and `purged N events` if retention is on.
 - **Size check:** `docker run --rm -v analytics-data:/d alpine du -h /d`.
 - **Change the password:** edit `DASHBOARD_PASSWORD` and redeploy.
-- **Rate limiting / abuse:** optionally add a Cloudflare WAF rate-limit rule on `pulse.widacki.me/e`, for example 60 requests per 10 s per IP. `SITES` already blocks garbage site keys.
+- **Rate limiting / abuse:** optionally add a Cloudflare WAF rate-limit rule on `pulse.widacki.me/e`, for example 60 requests per 10 s per IP. `SITES` already blocks garbage site keys. The error endpoint `/x` has its own per-IP limits built in (60 exceptions per minute, 5 feedback reports per 10 minutes), caps uploads at 1.5 MB and only accepts WebP/JPEG screenshots.
 - **Upgrades:** push to main. Autodeploy rebuilds, and the schema is created with `CREATE TABLE IF NOT EXISTS`, so no migrations are needed so far.

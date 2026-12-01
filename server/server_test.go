@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -384,4 +386,157 @@ func (r rewrite) RoundTrip(req *http.Request) (*http.Response, error) {
 	u, _ := url.Parse(r.to)
 	req.URL.Scheme, req.URL.Host = u.Scheme, u.Host
 	return http.DefaultTransport.RoundTrip(req)
+}
+
+func postErr(h http.Handler, body, ip string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(http.MethodPost, "/x", strings.NewReader(body))
+	r.Header.Set("Content-Type", "text/plain;charset=UTF-8")
+	r.Header.Set("User-Agent", linux)
+	r.Header.Set("CF-Connecting-IP", ip)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func TestErrorsGroupingNoiseAndActions(t *testing.T) {
+	st := newTestStore(t)
+	h := &errIngest{ingest: &ingest{st: st}, lim: newLimiter()}
+	stack := func(line int, hash string) string {
+		return "TypeError: x is undefined\n    at render (https://app.example.com/assets/index-" + hash + ".js:" + strconv.Itoa(line) + ":17)\n    at main (https://app.example.com/assets/index-" + hash + ".js:1:2)"
+	}
+	// Same error from two deploys (different bundle hash / line numbers) and with a different id in the message: one group.
+	for i, hs := range []string{"Ab12Cd34", "Zz98Yy76"} {
+		body := url.Values{"s": {"app"}, "k": {"x"}, "m": {"Cannot read properties of undefined (reading 'id') at item " + strconv.Itoa(i+100)}, "y": {"TypeError"}, "st": {stack(10+i, hs)}, "p": {"/a"}, "v": {"1.0"}}
+		if w := postErr(h, body.Encode(), "1.1.1."+strconv.Itoa(i)); w.Code != 204 {
+			t.Fatalf("status %d", w.Code)
+		}
+	}
+	// Noise: dropped.
+	postErr(h, url.Values{"s": {"app"}, "m": {"Script error."}}.Encode(), "1.1.1.9")
+	postErr(h, url.Values{"s": {"app"}, "m": {"ResizeObserver loop completed with undelivered notifications."}}.Encode(), "1.1.1.9")
+	postErr(h, url.Values{"s": {"app"}, "m": {"boom"}, "st": {"Error: boom\n    at chrome-extension://abc/content.js:1:1"}}.Encode(), "1.1.1.9")
+	postErr(h, url.Values{"s": {"app"}, "m": {"other"}}.Encode(), "1.1.1.9")
+	// Report without anything: rejected.
+	if w := postErr(h, "s=app&k=r", "1.1.1.9"); w.Code != 400 {
+		t.Fatalf("empty report: %d", w.Code)
+	}
+	postErr(h, url.Values{"s": {"app"}, "k": {"r"}, "c": {"<img src=x onerror=alert(1)> button broken"}, "em": {"a@b.c"}, "u": {"user-7"}}.Encode(), "1.1.1.9")
+
+	list := getErrors(t, st, "app")
+	if len(list.Groups) != 2 {
+		t.Fatalf("groups: %+v", list.Groups)
+	}
+	byMsg := func(l errList, prefix string) errGroup {
+		for _, g := range l.Groups {
+			if strings.HasPrefix(g.Msg, prefix) {
+				return g
+			}
+		}
+		t.Fatalf("no group %q", prefix)
+		return errGroup{}
+	}
+	g := byMsg(list, "Cannot read")
+	if g.Count != 2 || g.Users != 2 {
+		t.Fatalf("group: %+v", g)
+	}
+	if len(list.Reports) != 1 || list.Reports[0].Comment == "" || list.Reports[0].User != "user-7" || list.Reports[0].Data["em"] != "a@b.c" {
+		t.Fatalf("reports: %+v", list.Reports)
+	}
+
+	// Ignore the group: new occurrences are dropped.
+	act := func(form url.Values) int {
+		r := httptest.NewRequest(http.MethodPost, "/api/errors/action", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("X-Requested-With", "x")
+		w := httptest.NewRecorder()
+		st.errorActionHandler(w, r)
+		return w.Code
+	}
+	if c := act(url.Values{"op": {"ignore"}, "site": {"app"}, "grp": {g.Grp}}); c != 204 {
+		t.Fatalf("ignore: %d", c)
+	}
+	postErr(h, url.Values{"s": {"app"}, "k": {"x"}, "m": {"Cannot read properties of undefined (reading 'id') at item 5"}, "y": {"TypeError"}, "st": {stack(3, "Qq11Ww22")}}.Encode(), "1.1.1.8")
+	list = getErrors(t, st, "app")
+	if g2 := byMsg(list, "Cannot read"); g2.Count != 2 || !g2.Ignored {
+		t.Fatalf("after ignore: %+v", g2)
+	}
+
+	// CSRF guard.
+	r := httptest.NewRequest(http.MethodPost, "/api/errors/action", strings.NewReader("op=seen&id=1"))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	st.errorActionHandler(w, r)
+	if w.Code != 403 {
+		t.Fatalf("missing header should be forbidden: %d", w.Code)
+	}
+
+	// Retention.
+	if n, err := st.purgeErrors(time.Now().Add(time.Hour), 0); err != nil || n != 4 {
+		t.Fatalf("purge: %d %v", n, err)
+	}
+}
+
+func TestErrorReportWithScreenshot(t *testing.T) {
+	st := newTestStore(t)
+	h := &errIngest{ingest: &ingest{st: st}, lim: newLimiter()}
+	send := func(img []byte) int {
+		var b bytes.Buffer
+		mw := multipart.NewWriter(&b)
+		mw.WriteField("s", "app")
+		mw.WriteField("k", "r")
+		mw.WriteField("c", "looks wrong")
+		fw, _ := mw.CreateFormFile("img", "s.webp")
+		fw.Write(img)
+		mw.Close()
+		r := httptest.NewRequest(http.MethodPost, "/x", &b)
+		r.Header.Set("Content-Type", mw.FormDataContentType())
+		r.Header.Set("User-Agent", iphone)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	webp := append([]byte("RIFF\x00\x00\x00\x00WEBPVP8 "), make([]byte, 100)...)
+	if c := send([]byte("<svg onload=alert(1)>")); c != 400 {
+		t.Fatalf("non-image accepted: %d", c)
+	}
+	if c := send(webp); c != 204 {
+		t.Fatalf("status %d", c)
+	}
+	list := getErrors(t, st, "app")
+	if len(list.Reports) != 1 || list.Reports[0].Shot == 0 {
+		t.Fatalf("reports: %+v", list.Reports)
+	}
+	w := httptest.NewRecorder()
+	st.shotHandler(w, httptest.NewRequest(http.MethodGet, "/api/shot?id="+itoa(list.Reports[0].Shot), nil))
+	if w.Header().Get("Content-Type") != "image/webp" || w.Body.Len() != len(webp) {
+		t.Fatalf("shot: %q %d", w.Header().Get("Content-Type"), w.Body.Len())
+	}
+	// Rate limit: 5 reports per 10 minutes per IP.
+	for i := 0; i < 4; i++ {
+		send(webp)
+	}
+	if c := send(webp); c != 429 {
+		t.Fatalf("expected rate limit, got %d", c)
+	}
+	// The screenshot storage cap drops the oldest images.
+	if _, err := st.purgeErrors(time.Now().Add(-time.Hour), int64(len(webp))*2); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	st.db.QueryRow(`SELECT count(*) FROM shot`).Scan(&n)
+	if n != 2 {
+		t.Fatalf("shots left: %d", n)
+	}
+}
+
+func getErrors(t *testing.T, st *store, site string) errList {
+	t.Helper()
+	w := httptest.NewRecorder()
+	st.errorsHandler(w, httptest.NewRequest(http.MethodGet, "/api/errors?site="+site+"&from=0&to="+itoa(time.Now().Unix()+10), nil))
+	var l errList
+	if err := json.Unmarshal(w.Body.Bytes(), &l); err != nil {
+		t.Fatal(err)
+	}
+	// reports in the list endpoint carry details too
+	return l
 }

@@ -8,6 +8,7 @@
 :root{--bg:#f7f7f5;--card:#fff;--fg:#1b1b1a;--mut:#6f6f6a;--line:#e6e6e1;--acc:#2563eb;--acc2:#93b4f5;--bar:#2563eb18}
 @media (prefers-color-scheme:dark){:root{--bg:#121212;--card:#1b1b1b;--fg:#ececea;--mut:#9a9a94;--line:#2b2b2a;--acc:#6b9bff;--acc2:#35508a;--bar:#6b9bff22}}
 *{box-sizing:border-box}
+[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif}
 main{max-width:1100px;margin:0 auto;padding:20px 16px 48px}
 header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:18px}
@@ -93,6 +94,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:var(--bg);border:1px s
 </section>
 
 <section class="grid">
+  <div class="card" id="c-sites" hidden><h2>Sites</h2><div id="t-sites"></div></div>
   <div class="card"><h2>Pages</h2><div id="t-pages"></div></div>
   <div class="card"><h2>Referrers</h2><div id="t-refs"></div></div>
   <div class="card"><h2>Events</h2><div id="t-events"></div></div>
@@ -126,8 +128,8 @@ const store = { get(k) { try { return localStorage.getItem(k) } catch { return n
 
 async function init() {
   const sites = await (await fetch('api/sites')).json();
-  $('site').innerHTML = sites.length ? sites.map((s) => `<option>${esc(s)}</option>`).join('') : '<option value="">no data yet</option>';
-  const last = store.get('site'); if (last && sites.includes(last)) $('site').value = last;
+  $('site').innerHTML = sites.length ? '<option value="*">All sites</option>' + sites.map((s) => `<option>${esc(s)}</option>`).join('') : '<option value="">no data yet</option>';
+  const last = store.get('site'); if (last && (last === '*' || sites.includes(last))) $('site').value = last;
   const r = store.get('range'); if (r) $('range').value = r;
   for (const id of ['site', 'range']) $(id).onchange = () => { store.set(id, $(id).value); load(); };
   $('reload').onclick = load;
@@ -150,7 +152,9 @@ async function load() {
   else if (days === 2) from = to - 48 * 3600;
   else { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - days + 1); from = d.getTime() / 1000; }
   const q = new URLSearchParams({ site: $('site').value, from, to, tz: new Date().getTimezoneOffset() });
-  loadErrors(from, to);
+  const all = $('site').value === '*';
+  $('tab-errors').hidden = all;
+  if (all) showTab('traffic', true); else loadErrors(from, to);
   const s = await (await fetch('api/stats?' + q)).json();
   $('k-vis').textContent = fmt.format(s.visitors || 0);
   $('k-views').textContent = fmt.format(s.views || 0);
@@ -165,6 +169,8 @@ async function load() {
   table('t-browsers', s.browsers, 'Browser');
   table('t-os', s.os, 'OS');
   // Only shown for sites whose client reports a version (typically desktop apps).
+  $('c-sites').hidden = !all;
+  table('t-sites', s.sites, 'Site');
   $('c-versions').hidden = !(s.versions || []).length;
   table('t-versions', s.versions, 'Version');
 }

@@ -37,6 +37,7 @@ type stats struct {
 	Browsers []row   `json:"browsers"`
 	OS       []row   `json:"os"`
 	Versions []row   `json:"versions"`
+	Sites    []row   `json:"sites,omitempty"` // only for site=* (all sites)
 }
 
 // statsHandler: GET /api/stats?site=blog&from=<unix>&to=<unix>&tz=<minutes, as JS getTimezoneOffset()>
@@ -47,10 +48,13 @@ func (s *store) statsHandler(w http.ResponseWriter, r *http.Request) {
 	from := int64(atoiDef(q.Get("from"), int(to-7*86400)))
 	tz := int64(atoiDef(q.Get("tz"), 0)) * 60 // seconds to add to local to get UTC
 
+	all := q.Get("site") == "*"
 	var site int64
-	if err := s.db.QueryRow(`SELECT id FROM str WHERE s = ?`, q.Get("site")).Scan(&site); err != nil {
-		writeJSON(w, stats{Bucket: "day"})
-		return
+	if !all {
+		if err := s.db.QueryRow(`SELECT id FROM str WHERE s = ?`, q.Get("site")).Scan(&site); err != nil {
+			writeJSON(w, stats{Bucket: "day"})
+			return
+		}
 	}
 
 	out := stats{Bucket: "day"}
@@ -60,6 +64,10 @@ func (s *store) statsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	where := ` FROM ev WHERE site = ? AND ts >= ? AND ts < ?`
 	args := []any{site, from, to}
+	if all {
+		where = ` FROM ev WHERE ts >= ? AND ts < ?`
+		args = []any{from, to}
+	}
 
 	var err error
 	must := func(e error) {
@@ -93,6 +101,9 @@ func (s *store) statsHandler(w http.ResponseWriter, r *http.Request) {
 	out.OS = top("os", "os", 0, oses)
 	// Only clients that report a version (mostly desktop apps); unversioned traffic would just be one big blank row.
 	out.Versions = top(strOf("ver"), "ver", 0, nil, "ver IS NOT NULL")
+	if all {
+		out.Sites = top(strOf("site"), "site", 0, nil)
+	}
 
 	rows, e := s.db.Query(`SELECT `+strOf("name")+`, coalesce(`+strOf("props")+`, ''), count(*), count(DISTINCT visitor)`+where+` AND typ=1 AND props IS NOT NULL GROUP BY name, props ORDER BY 3 DESC LIMIT 100`, args...)
 	must(e)

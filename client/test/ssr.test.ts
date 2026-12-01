@@ -13,3 +13,12 @@ it('is a silent no-op without window (SSR)', () => {
     pageview('/')
   }).not.toThrow()
 })
+
+it('error and feedback APIs are no-ops without window', async () => {
+  const { captureError, setUser, openFeedback } = await import('../src/index')
+  expect(() => {
+    captureError(new Error('x'))
+    setUser('u')
+  }).not.toThrow()
+  expect(await openFeedback()).toBe(false)
+})

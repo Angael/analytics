@@ -1,5 +1,5 @@
 /**
- * Tiny, cookieless analytics client (~1.5 KB gzipped). Framework agnostic and SSR safe:
+ * Tiny, cookieless analytics and error tracking client (~3.5 KB gzipped). Framework agnostic and SSR safe:
  * every function is a no-op when there is no `window`.
  *
  * Runs in regular websites and in desktop app renderers (Electron, Tauri, Capacitor): pages loaded
@@ -28,8 +28,17 @@
  * analytics.track('signin')                  // ❌ type error: unknown event
  * ```
  *
+ * @example Errors and user feedback
+ * ```ts
+ * const analytics = createAnalytics({ endpoint: '...', site: 'app' }) // uncaught errors are reported automatically
+ * try { risky() } catch (e) { analytics.captureError(e, { step: 'checkout' }) }
+ * analytics.openFeedback() // lazy-loads a self-contained "Report a problem" dialog with an optional screenshot
+ * ```
+ *
  * @module
  */
+import { type ErrorInfo } from './errors';
+export type { ErrorInfo } from './errors';
 /** A single property value. `null`/`undefined` values are dropped. */
 export type PropValue = string | number | boolean | null | undefined;
 /** Flat key/value properties attached to a custom event. Keep them short: they are stored as-is. */
@@ -105,6 +114,78 @@ export interface AnalyticsOptions {
     beforeSend?: (payload: Payload) => Payload | false;
     /** Log events to the console instead of being silent. @default false */
     debug?: boolean;
+    /**
+     * Error tracking. `true` (default) reports uncaught errors and unhandled promise rejections;
+     * `false` turns that off ({@link Analytics.captureError} still works). Pass an object to tune it.
+     * Errors follow the same switches as events: nothing is sent from dev hosts, when disabled, or from ignored browsers.
+     * @default true
+     */
+    errors?: boolean | ErrorOptions;
+    /**
+     * Optional id of the signed-in user (your own id, not an email), attached to errors and feedback reports only,
+     * never to pageviews or events. Change it later with {@link Analytics.setUser}.
+     */
+    user?: string;
+    /** Defaults for {@link Analytics.openFeedback}, e.g. `{ contactEmail: 'me@example.com', lang: 'pl' }`. */
+    feedback?: FeedbackOptions;
+    /** @internal Loads the feedback dialog module. The script-tag build loads it from the server. */
+    loadFeedback?: () => Promise<typeof import('./feedback.js')>;
+}
+/** Options for error tracking, see {@link AnalyticsOptions.errors}. */
+export interface ErrorOptions {
+    /** Listen to `window` `error` and `unhandledrejection`. @default true */
+    global?: boolean;
+    /** Also report `console.error(...)` calls that include an `Error` object. Noisy in many apps. @default false */
+    console?: boolean;
+    /** Extra message patterns to drop (substring or RegExp), on top of the built-in noise filter. */
+    ignore?: Array<string | RegExp>;
+    /** Rewrite or drop an error before it's sent. Return `false` to drop. */
+    beforeSendError?: (error: ErrorInfo & {
+        extra?: Props;
+    }) => (ErrorInfo & {
+        extra?: Props;
+    }) | false;
+    /** Max reports per page load (all errors together), to survive error loops. @default 25 */
+    maxPerPage?: number;
+}
+/** Texts of the feedback dialog. Missing keys fall back to the built-in English or Polish texts. */
+export interface FeedbackTexts {
+    title: string;
+    intro: string;
+    messageLabel: string;
+    messagePlaceholder: string;
+    emailLabel: string;
+    screenshot: string;
+    screenshotLoading: string;
+    screenshotFailed: string;
+    technical: string;
+    contact: string;
+    cancel: string;
+    send: string;
+    sending: string;
+    sent: string;
+    sentText: string;
+    failed: string;
+    close: string;
+}
+/** Options for {@link Analytics.openFeedback}. */
+export interface FeedbackOptions {
+    /** UI language. `"auto"` picks Polish for `pl*` browsers, English otherwise. @default "auto" */
+    lang?: 'auto' | 'en' | 'pl';
+    /** Override any text of the dialog. */
+    texts?: Partial<FeedbackTexts>;
+    /** Shown as "Or email us at …" in the dialog. */
+    contactEmail?: string;
+    /** Offer to attach a screenshot of the page (≤720p WebP; the dialog itself is never in it). @default true */
+    screenshot?: boolean;
+    /** Color scheme. @default "auto" */
+    theme?: 'auto' | 'light' | 'dark';
+    /** Prefill the message, e.g. from your own error screen. */
+    message?: string;
+    /** Attach this error to the report (defaults to the last error reported on this page, if any, from the last 5 minutes). */
+    error?: unknown;
+    /** Extra flat context to attach. */
+    extra?: Props;
 }
 /** The event about to be sent. Exposed to {@link AnalyticsOptions.beforeSend}. */
 export interface Payload {
@@ -134,6 +215,21 @@ export interface Analytics<E extends EventMap = AnyEvents> {
      * @param props Optional flat props, e.g. `{ plan: "pro" }`.
      */
     track<K extends keyof E & string>(name: K, ...props: TrackArgs<E[K]>): void;
+    /**
+     * Report an error you caught yourself. Anything can be passed: `Error`s, strings, rejected values.
+     * Never throws. Noise, duplicates (same message 3+ times on a page) and errors past `maxPerPage` are dropped.
+     * @param extra Optional flat context, e.g. `{ step: 'checkout' }`.
+     */
+    captureError(error: unknown, extra?: Props): void;
+    /** Set (or clear with `undefined`) the user id attached to errors and feedback reports. */
+    setUser(id?: string): void;
+    /**
+     * Open the "Report a problem" dialog. The dialog module (~20 KB gzipped, with the screenshot library) is
+     * loaded on first use. Resolves to `true` once the report was sent, `false` if the user cancelled.
+     * Feedback is sent even when the browser opted out of analytics (it's an explicit user action),
+     * but not from dev hosts or with `enabled: false`.
+     */
+    openFeedback(options?: FeedbackOptions): Promise<boolean>;
     /** Stop auto tracking and remove all listeners. */
     destroy(): void;
 }
@@ -158,6 +254,18 @@ export declare function init<E extends EventMap = AnyEvents>(options: AnalyticsO
 export declare function track(name: string, props?: Props): void;
 /** Track a pageview on the shared client. Usually automatic. No-op before {@link init} or on the server. */
 export declare function pageview(path?: string): void;
+/**
+ * Report a caught error on the shared client. Never throws. No-op before {@link init} or on the server.
+ * @example
+ * ```ts
+ * try { await save() } catch (e) { captureError(e, { action: 'save' }); throw e }
+ * ```
+ */
+export declare function captureError(error: unknown, extra?: Props): void;
+/** Set (or clear) the user id attached to errors and feedback reports on the shared client. */
+export declare function setUser(id?: string): void;
+/** Open the "Report a problem" dialog of the shared client. See {@link Analytics.openFeedback}. */
+export declare function openFeedback(options?: FeedbackOptions): Promise<boolean>;
 /**
  * Exclude (or re-include) the current browser from tracking, e.g. for yourself, or as the backing store for a
  * "send anonymous usage statistics" toggle in a desktop app. Persists in `localStorage` and takes effect immediately

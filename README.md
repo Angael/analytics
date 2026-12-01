@@ -1,6 +1,6 @@
 # analytics
 
-Tiny, cookieless, self-hosted analytics: a Go server with an embedded dashboard, plus a typed client of about 1.5 KB that works in websites and desktop apps (Electron, Tauri).
+Tiny, cookieless, self-hosted analytics and error tracking: a Go server with an embedded dashboard, plus a typed client of about 3.5 KB gzipped that works in websites and desktop apps (Electron, Tauri). It also reports uncaught errors and ships a lazy-loaded "Report a problem" dialog with screenshots.
 Production instance: **https://pulse.widacki.me**
 
 | | |
@@ -10,6 +10,7 @@ Production instance: **https://pulse.widacki.me**
 
 ```
 client/       TS library ("minalytics") + drop-in <script> build      → pnpm test / pnpm build
+              + Storybook playground for the feedback dialog         → pnpm storybook (dev only)
 server/       Go server, SQLite, embedded dashboard + a.js           → go test ./...
 Dockerfile    builds the server image (about 16 MB, FROM scratch)    → context = repo root
 compose.yaml  Dokploy "Compose" deploys; add compose.local.yaml to run locally
@@ -17,7 +18,8 @@ compose.yaml  Dokploy "Compose" deploys; add compose.local.yaml to run locally
 
 ## Development
 ```sh
-cd client && pnpm i && pnpm test && pnpm build   # build refreshes client/dist + server/public/a.js; commit both
+cd client && pnpm i && pnpm test && pnpm build   # build refreshes client/dist + server/public/{a,f}.js; commit them
+cd client && pnpm storybook                       # http://localhost:6006: feedback dialog on a hostile page, error capture
 cd server && go test ./... && DASHBOARD_PASSWORD=x DB_PATH=./dev.db go run .
 DASHBOARD_PASSWORD=x docker compose -f compose.yaml -f compose.local.yaml up --build   # http://localhost:8080
 ```

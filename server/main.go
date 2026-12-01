@@ -24,6 +24,11 @@ var dashboardFS embed.FS
 //go:embed public/a.js
 var scriptJS []byte
 
+// f.js is the lazily loaded feedback dialog (ES module) used by the <script> build.
+//
+//go:embed public/f.js
+var feedbackJS []byte
+
 type config struct {
 	addr      string
 	dbPath    string
@@ -31,6 +36,8 @@ type config struct {
 	pass      string
 	sites     map[string]bool // nil = accept any site key
 	retention int             // days, 0 = keep forever
+	errDays   int             // error/report retention in days (max 30)
+	shotMB    int64           // total screenshot storage cap
 	r2        *r2Config
 }
 
@@ -57,6 +64,11 @@ func loadConfig() config {
 		}
 	}
 	c.retention = atoiDef(os.Getenv("RETENTION_DAYS"), 0)
+	c.errDays = atoiDef(os.Getenv("ERROR_RETENTION_DAYS"), 30)
+	if c.errDays <= 0 || c.errDays > 30 {
+		c.errDays = 30
+	}
+	c.shotMB = int64(atoiDef(os.Getenv("SCREENSHOT_MAX_MB"), 300))
 	c.r2 = loadR2()
 	return c
 }
@@ -87,7 +99,15 @@ func main() {
 
 	dash, _ := fs.Sub(dashboardFS, "dashboard")
 	mux := http.NewServeMux()
-	mux.Handle("/e", &ingest{st: st, sites: cfg.sites})
+	in := &ingest{st: st, sites: cfg.sites}
+	mux.Handle("/e", in)
+	mux.Handle("/x", &errIngest{ingest: in, lim: newLimiter()})
+	mux.HandleFunc("/f.js", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Write(feedbackJS)
+	})
 	mux.HandleFunc("/a.js", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
 		w.Header().Set("Cache-Control", "public, max-age=86400")
@@ -97,6 +117,10 @@ func main() {
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
 	mux.Handle("/api/stats", auth(cfg, http.HandlerFunc(st.statsHandler)))
 	mux.Handle("/api/sites", auth(cfg, http.HandlerFunc(st.sitesHandler)))
+	mux.Handle("/api/errors", auth(cfg, http.HandlerFunc(st.errorsHandler)))
+	mux.Handle("/api/errors/events", auth(cfg, http.HandlerFunc(st.errorEventsHandler)))
+	mux.Handle("/api/errors/action", auth(cfg, http.HandlerFunc(st.errorActionHandler)))
+	mux.Handle("/api/shot", auth(cfg, http.HandlerFunc(st.shotHandler)))
 	mux.Handle("/", auth(cfg, http.FileServerFS(dash)))
 
 	srv := &http.Server{
@@ -146,6 +170,11 @@ func maintenance(ctx context.Context, st *store, cfg config) {
 				} else if n > 0 {
 					log.Printf("purged %d events", n)
 				}
+			}
+			if n, err := st.purgeErrors(time.Now().AddDate(0, 0, -cfg.errDays), cfg.shotMB<<20); err != nil {
+				log.Println("purge errors:", err)
+			} else if n > 0 {
+				log.Printf("purged %d errors", n)
 			}
 			if cfg.r2 != nil {
 				if err := backup(ctx, st, cfg.r2, day); err != nil {

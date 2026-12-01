@@ -64,7 +64,7 @@ func openStore(path string) (*store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(4)
-	if _, err := db.Exec(schema); err != nil {
+	if _, err := db.Exec(schema + errSchema); err != nil {
 		return nil, err
 	}
 	if err := migrate(db); err != nil {

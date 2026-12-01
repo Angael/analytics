@@ -113,7 +113,7 @@ func (s *store) statsHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *store) sitesHandler(w http.ResponseWriter, _ *http.Request) {
-	rows, err := s.db.Query(`SELECT s FROM str WHERE id IN (SELECT DISTINCT site FROM ev) ORDER BY s`)
+	rows, err := s.db.Query(`SELECT s FROM str WHERE id IN (SELECT DISTINCT site FROM ev UNION SELECT DISTINCT site FROM err) ORDER BY s`)
 	if err != nil {
 		http.Error(w, err.Error(), 500)
 		return

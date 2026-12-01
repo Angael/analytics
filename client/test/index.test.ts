@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createAnalytics, init, track, pageview, ignoreThisBrowser, isBrowserIgnored, type Analytics } from '../src/index'
 
 const sent: URLSearchParams[] = []
+const errs: URLSearchParams[] = []
 let client: Analytics | undefined
 
 const tick = () => new Promise((r) => setTimeout(r, 5))
@@ -18,12 +19,14 @@ const goto = (url: string) => (window as any).happyDOM.setURL(url)
 
 beforeEach(() => {
   sent.length = 0
+  errs.length = 0
   goto(BASE)
   setUA(realUA)
   localStorage.clear()
   history.replaceState(null, '', '/')
   Object.defineProperty(document, 'referrer', { value: '', configurable: true })
   ;(navigator as any).sendBeacon = vi.fn((url: string, body: string) => {
+    if (url === 'https://pulse.example.com/x') return errs.push(new URLSearchParams(body)), true
     expect(url).toBe('https://pulse.example.com/e')
     sent.push(new URLSearchParams(body))
     return true
@@ -76,6 +79,7 @@ describe('pageviews', () => {
     expect(sent[0]!.has('r')).toBe(false)
     client!.destroy()
     sent.length = 0
+  errs.length = 0
     history.replaceState(null, '', '/?utm_source=newsletter')
     make()
     expect(sent[0]!.get('r')).toBe('newsletter')
@@ -213,6 +217,7 @@ describe('version', () => {
     expect(sent.map((q) => q.get('v'))).toEqual(['1.4.0', '1.4.0'])
     client!.destroy()
     sent.length = 0
+  errs.length = 0
     make()
     expect(sent[0]!.has('v')).toBe(false)
   })
@@ -243,6 +248,7 @@ describe('hash routes', () => {
     expect(sent[0]!.get('p')).toBe('/page')
     client!.destroy()
     sent.length = 0
+  errs.length = 0
     history.replaceState(null, '', '/#/settings')
     make({ hashRoutes: false })
     expect(sent[0]!.get('p')).toBe('/')
@@ -288,5 +294,109 @@ describe('desktop apps', () => {
       client!.destroy()
     }
     expect(sent.map((q) => q.get('p'))).toEqual(['/home', '/home', '/home'])
+  })
+})
+
+
+describe('errors', () => {
+  it('captureError sends type, message, stack, context and breadcrumbs', () => {
+    make({ version: '2.0', user: 'u-1' })
+    client!.track('signup')
+    client!.captureError(new TypeError('boom for a@b.co'), { step: 'pay' })
+    expect(errs).toHaveLength(1)
+    const q = errs[0]!
+    expect(q.get('k')).toBe('x')
+    expect(q.get('s')).toBe('blog')
+    expect(q.get('y')).toBe('TypeError')
+    expect(q.get('m')).toBe('boom for [email]')
+    expect(q.get('st')).toContain('boom')
+    expect(q.get('v')).toBe('2.0')
+    expect(q.get('u')).toBe('u-1')
+    expect(q.get('x')).toBe('step=pay')
+    expect(q.get('b')).toMatch(/page \/\n.*event signup/)
+    expect(q.get('src')).toBe('manual')
+  })
+
+  it('accepts non-Error values and never throws', () => {
+    make()
+    const circular: any = {}
+    circular.self = circular
+    expect(() => {
+      client!.captureError('plain string')
+      client!.captureError({ code: 42 })
+      client!.captureError(circular)
+      client!.captureError(undefined)
+    }).not.toThrow()
+    expect(errs.map((q) => q.get('m'))).toEqual(['plain string', '{"code":42}', '[object Object]', 'undefined'])
+  })
+
+  it('drops noise, extension errors, ignored patterns, duplicates and errors past the page cap', () => {
+    make({ errors: { ignore: ['AbortError', /^Hydration/], maxPerPage: 5 } })
+    client!.captureError('Script error.')
+    client!.captureError('ResizeObserver loop completed with undelivered notifications.')
+    const ext = new Error('x')
+    ext.stack = 'Error: x\n    at foo (chrome-extension://abc/content.js:1:2)'
+    client!.captureError(ext)
+    client!.captureError('AbortError: aborted')
+    client!.captureError('Hydration failed')
+    expect(errs).toHaveLength(0)
+    for (let i = 0; i < 5; i++) client!.captureError('same')
+    expect(errs).toHaveLength(3)
+    for (let i = 0; i < 5; i++) client!.captureError('other ' + i)
+    expect(errs).toHaveLength(5)
+  })
+
+  it('reports uncaught errors and unhandled rejections, unless disabled', () => {
+    make()
+    dispatchEvent(new ErrorEvent('error', { error: new Error('uncaught one'), message: 'uncaught one' }))
+    const rej = new Event('unhandledrejection') as any
+    rej.reason = new Error('rejected one')
+    dispatchEvent(rej)
+    expect(errs.map((q) => [q.get('m'), q.get('src')])).toEqual([['uncaught one', 'onerror'], ['rejected one', 'promise']])
+    client!.destroy()
+    errs.length = 0
+    make({ errors: false })
+    dispatchEvent(new ErrorEvent('error', { error: new Error('x'), message: 'x' }))
+    expect(errs).toHaveLength(0)
+  })
+
+  it('respects the opt-out like events do', () => {
+    make()
+    ignoreThisBrowser()
+    client!.captureError(new Error('x'))
+    expect(errs).toHaveLength(0)
+  })
+})
+
+describe('feedback', () => {
+  it('sends the report as multipart with comment, email, last error and screenshot', async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 204 }))
+    vi.stubGlobal('fetch', fetchMock)
+    let seen: any
+    make({
+      feedback: { contactEmail: 'dev@example.com' },
+      loadFeedback: async () => ({
+        showFeedback: async (o: any) => {
+          seen = o
+          return o.submit({ message: 'broken', email: 'me@x.io', screenshot: new Blob(['img'], { type: 'image/webp' }) })
+        },
+        capture: async () => new Blob(),
+      }),
+    })
+    client!.captureError(new Error('earlier'))
+    ignoreThisBrowser() // explicit user action: still sent
+    expect(await client!.openFeedback({ lang: 'pl' })).toBe(true)
+    expect(seen.contactEmail).toBe('dev@example.com')
+    expect(seen.lang).toBe('pl')
+    expect(seen.error.message).toBe('earlier')
+    const [url, init] = fetchMock.mock.calls[0] as any
+    expect(url).toBe('https://pulse.example.com/x')
+    const form = init.body as FormData
+    expect(form.get('k')).toBe('r')
+    expect(form.get('c')).toBe('broken')
+    expect(form.get('em')).toBe('me@x.io')
+    expect(form.get('m')).toBe('earlier')
+    expect(form.get('img')).toBeInstanceOf(Blob)
+    vi.unstubAllGlobals()
   })
 })
